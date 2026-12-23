@@ -3273,6 +3273,18 @@ function makeGameCode(cardType) {   // koko näkyy koodista: 000–499 = 5×15, 
 function joinUrl() { return PLAYER_URL + '?peli=' + game.code + '&t=' + game.cardType; }
 function pubTopic(code) { return TOPIC_PREFIX + String(code).toLowerCase(); }
 
+/* Kiertotie: jos POST-lähetys ei pääse selaimesta läpi, viesti lähetetään GET-pyynnöllä (/publish) ja varmistetaan hakemalla */
+async function relayPublishGet(base, topic, text) {
+  try { await fetch(base + topic + '/publish?message=' + encodeURIComponent(String(text)), { mode: 'no-cors' }); }
+  catch (e) { return false; }
+  try {
+    const r = await fetch(base + topic + '/json?poll=1&since=all');
+    if (!r.ok) return false;
+    const txt = await r.text();
+    return txt.split('\n').some((l) => { try { return JSON.parse(l).message === String(text); } catch (e) { return false; } });
+  } catch (e) { return false; }
+}
+
 /* Julkaisu: yrittää uudelleen, jos palvelu on kiireinen (429) tai verkko katkeaa */
 let relayErr = '';   // viimeisin lähetysvirhe näytettäväksi käyttäjälle
 async function relayPublish(topic, text) {
@@ -3285,7 +3297,10 @@ async function relayPublish(topic, text) {
       if (res.ok) { relayErr = ''; return true; }
       relayErr = 'HTTP ' + res.status;
       if (res.status >= 400 && res.status < 500 && res.status !== 429) return false;
-    } catch (e) { relayErr = 'ei yhteyttä palveluun (' + (e && e.name || 'virhe') + ')'; }
+    } catch (e) {
+      relayErr = 'ei yhteyttä palveluun (' + (e && e.name || 'virhe') + ')';
+      if (await relayPublishGet(RELAY_BASE, topic, text)) { relayErr = ''; return true; }
+    }
     await new Promise((r) => setTimeout(r, 4000 + Math.random() * 8000));
   }
   return false;
@@ -14228,7 +14243,12 @@ setMode(mode);
       var r = await fetch(RELAY_BASE + topic, { method: 'POST', body: 'testi' });
       if (r.ok) { sent = true; lines.push('✓ Viestin lähetys onnistuu'); }
       else lines.push('✗ Viestin lähetys epäonnistui: HTTP ' + r.status + (r.status === 429 ? ' (lähetysraja täynnä, kokeile myöhemmin tai toisessa verkossa)' : ''));
-    } catch (e) { lines.push('✗ Yhteys ntfy.sh-palveluun ei onnistu (verkko, suodatin tai selaimen esto)'); }
+    } catch (e) {
+      lines.push('✗ Viestin lähetys (POST) ei onnistu: ' + (e && e.name || 'virhe') + ' – verkko, suodatin tai selaimen esto');
+      show();
+      if (await relayPublishGet(RELAY_BASE, topic, 'testi')) { sent = true; lines.push('✓ Kiertotie toimii: lähetys onnistuu GET-pyynnöllä, peli käyttää sitä automaattisesti'); }
+      else lines.push('✗ Kiertotie (GET-lähetys) ei toimi');
+    }
     show();
     if (sent) {
       try {
