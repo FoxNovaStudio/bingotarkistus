@@ -14374,7 +14374,7 @@ setMode(mode);
       else if (k === 'escape' || k === 'r') press('btnRaffleClose');
     }
     else if (isGo(e)) press('ball');
-    else if (k === 'h') { var m = document.querySelector('#recent .mini:not(.empty)'); if (m) m.click(); }
+    else if (k === 'h') { if (game && !game.over && game.drawn.length) checkAnnouncement(); }
     else if (k === 'a') press('rightWinBtn');
     else if (k === 'e') press('leftRound');
     else if (k === 'r') press('btnRaffle');
