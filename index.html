@@ -3276,13 +3276,15 @@ function pubTopic(code) { return TOPIC_PREFIX + String(code).toLowerCase(); }
 /* Kiertotie: jos POST-lähetys ei pääse selaimesta läpi, viesti lähetetään GET-pyynnöllä (/publish) ja varmistetaan hakemalla */
 async function relayPublishGet(base, topic, text) {
   try { await fetch(base + topic + '/publish?message=' + encodeURIComponent(String(text)), { mode: 'no-cors' }); }
-  catch (e) { return false; }
+  catch (e) { relayPublishGet.last = 'estetty'; return false; }
   try {
     const r = await fetch(base + topic + '/json?poll=1&since=all');
-    if (!r.ok) return false;
+    if (!r.ok) { relayPublishGet.last = 'haku'; return false; }
     const txt = await r.text();
-    return txt.split('\n').some((l) => { try { return JSON.parse(l).message === String(text); } catch (e) { return false; } });
-  } catch (e) { return false; }
+    const ok = txt.split('\n').some((l) => { try { return JSON.parse(l).message === String(text); } catch (e) { return false; } });
+    relayPublishGet.last = ok ? 'ok' : 'hylatty';
+    return ok;
+  } catch (e) { relayPublishGet.last = 'haku'; return false; }
 }
 
 /* Julkaisu: yrittää uudelleen, jos palvelu on kiireinen (429) tai verkko katkeaa */
@@ -14247,7 +14249,19 @@ setMode(mode);
       lines.push('✗ Viestin lähetys (POST) ei onnistu: ' + (e && e.name || 'virhe') + ' – verkko, suodatin tai selaimen esto');
       show();
       if (await relayPublishGet(RELAY_BASE, topic, 'testi')) { sent = true; lines.push('✓ Kiertotie toimii: lähetys onnistuu GET-pyynnöllä, peli käyttää sitä automaattisesti'); }
-      else lines.push('✗ Kiertotie (GET-lähetys) ei toimi');
+      else {
+        var why = relayPublishGet.last;
+        lines.push(why === 'hylatty' ? '✗ Kiertotie: pyyntö meni perille, mutta palvelu ei tallentanut viestiä (lähetysraja tai esto tälle IP-osoitteelle)'
+          : why === 'estetty' ? '✗ Kiertotie: pyyntö ei lähde laitteelta (verkko tai laajennus estää)'
+          : '✗ Kiertotie: lähetystä ei voitu varmistaa');
+      }
+      try {
+        var a = await fetch(RELAY_BASE + 'v1/account');
+        if (a.ok) {
+          var j = await a.json(), rem = j.stats && j.stats.messages_remaining, lim = j.limits && j.limits.messages;
+          if (rem !== undefined) lines.push('Lähetyksiä jäljellä tällä IP-osoitteella: ' + rem + (lim ? ' / ' + lim : '') + (rem === 0 ? ' → raja täynnä' : ''));
+        }
+      } catch (e) { /* ei näytetä */ }
     }
     show();
     if (sent) {
