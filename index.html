@@ -3277,14 +3277,18 @@ function pubTopic(code) { return TOPIC_PREFIX + String(code).toLowerCase(); }
 async function relayPublishGet(base, topic, text) {
   try { await fetch(base + topic + '/publish?message=' + encodeURIComponent(String(text)), { mode: 'no-cors' }); }
   catch (e) { relayPublishGet.last = 'estetty'; return false; }
-  try {
-    const r = await fetch(base + topic + '/json?poll=1&since=all');
-    if (!r.ok) { relayPublishGet.last = 'haku'; return false; }
-    const txt = await r.text();
-    const ok = txt.split('\n').some((l) => { try { return JSON.parse(l).message === String(text); } catch (e) { return false; } });
-    relayPublishGet.last = ok ? 'ok' : 'hylatty';
-    return ok;
-  } catch (e) { relayPublishGet.last = 'haku'; return false; }
+  // Palvelu tallentaa viestin hetken kuluttua, joten varmistetaan muutaman kerran
+  for (const wait of [800, 1500, 3000]) {
+    await new Promise((r) => setTimeout(r, wait));
+    try {
+      const r = await fetch(base + topic + '/json?poll=1&since=all');
+      if (!r.ok) { relayPublishGet.last = 'haku'; continue; }
+      const txt = await r.text();
+      if (txt.split('\n').some((l) => { try { return JSON.parse(l).message === String(text); } catch (e) { return false; } })) { relayPublishGet.last = 'ok'; return true; }
+      relayPublishGet.last = 'hylatty';
+    } catch (e) { relayPublishGet.last = 'haku'; }
+  }
+  return false;
 }
 
 /* Julkaisu: yrittää uudelleen, jos palvelu on kiireinen (429) tai verkko katkeaa */
@@ -14251,7 +14255,7 @@ setMode(mode);
       if (await relayPublishGet(RELAY_BASE, topic, 'testi')) { sent = true; lines.push('✓ Kiertotie toimii: lähetys onnistuu GET-pyynnöllä, peli käyttää sitä automaattisesti'); }
       else {
         var why = relayPublishGet.last;
-        lines.push(why === 'hylatty' ? '✗ Kiertotie: pyyntö meni perille, mutta palvelu ei tallentanut viestiä (lähetysraja tai esto tälle IP-osoitteelle)'
+        lines.push(why === 'hylatty' ? '✗ Kiertotie: pyyntö lähti, mutta viestiä ei löytynyt palvelusta 5 sekunnin kuluessa'
           : why === 'estetty' ? '✗ Kiertotie: pyyntö ei lähde laitteelta (verkko tai laajennus estää)'
           : '✗ Kiertotie: lähetystä ei voitu varmistaa');
       }
