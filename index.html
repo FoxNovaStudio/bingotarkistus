@@ -295,6 +295,8 @@ a.end-btn { display: block; text-align: center; text-decoration: none; }
   width: min(720px, 92vw); border-radius: 28px; padding: clamp(10px, 4dvh, 56px) 24px;
   background: var(--panel); border: 2px solid var(--panel-line);
 }
+.raffle-win .avatar { display: block; width: clamp(64px, 18dvh, 140px); height: clamp(64px, 18dvh, 140px); border-radius: 50%; object-fit: cover; margin: 0 auto 8px; border: 3px solid var(--gold); }
+.raffle-win .avatar[hidden] { display: none; }
 .raffle-win .lbl { color: var(--muted); font-weight: 700; font-size: clamp(.9rem, 2.6dvh, 1.3rem); margin-bottom: 4px; }
 .raffle-win .num { font-size: clamp(1.8rem, 9dvh, 6rem); font-weight: 800; line-height: 1.08; color: var(--ink); word-break: break-word; }
 .raffle-win:not(.idle) { border-color: var(--gold); }
@@ -680,7 +682,7 @@ textarea:focus-visible, summary:focus-visible { outline: 3px solid var(--gold); 
 <!-- Lisäarvonta: koko ruudun täyttävä näkymä -->
 <main id="raffle" class="screen hidden">
   <h2 class="raffle-full-title">Lisäarvonta</h2>
-  <div class="raffle-win idle" id="raffleWin"><div class="lbl" id="raffleWinLbl">&nbsp;</div><div class="num" id="raffleWinNum">?</div></div>
+  <div class="raffle-win idle" id="raffleWin"><img class="avatar" id="raffleWinImg" alt="" hidden><div class="lbl" id="raffleWinLbl">&nbsp;</div><div class="num" id="raffleWinNum">?</div></div>
   <div class="raffle-info" id="raffleInfo"></div>
   <div class="raffle-actions">
     <button id="btnDraw" class="btn primary">Arvo</button>
@@ -3443,6 +3445,12 @@ function onGameMsg(g, p) {
     const name = cleanName(p.nm);
     if (name.length >= 2) { g.entries.set(p.id.slice(0, 40), name); renderRaffle(); }
   }
+  /* Valinnainen profiilikuva: vain pieni JPEG data-URL hyväksytään, ja se näytetään vain voittajalle */
+  if (p.t === 'p' && typeof p.id === 'string' && typeof p.img === 'string' && p.img.length <= 8000 && /^data:image\/jpeg;base64,[A-Za-z0-9+\/=]+$/.test(p.img)) {
+    if (!g.photos) g.photos = new Map();
+    g.photos.set(p.id.slice(0, 40), p.img);
+    renderRaffle();
+  }
 }
 
 function startRelay() {
@@ -3477,7 +3485,10 @@ function renderRaffle() {
     $('raffleWinNum').textContent = label;
     $('raffleWinNum').style.fontSize = label.length > 9 ? 'clamp(1.5rem, 8dvh, 2.4rem)' : '';
     $('raffleWinLbl').textContent = g.winners.length > 1 ? (g.winners.length + '. voittaja') : 'Voittaja';
+    const ph = g.photos && g.photos.get(last), im = $('raffleWinImg');
+    if (ph) { im.src = ph; im.hidden = false; } else { im.hidden = true; im.removeAttribute('src'); }
   } else {
+    $('raffleWinImg').hidden = true;
     $('raffleWinNum').textContent = '?';
     $('raffleWinNum').style.fontSize = '';
     $('raffleWinLbl').innerHTML = '&nbsp;';
