@@ -3293,7 +3293,27 @@ async function relayPublish(topic, text) {
 
 /* Tilaus (SSE): viestit tulevat perille heti, ei jatkuvaa kyselyä. Yhteys avataan uudelleen katkeamisen jälkeen. */
 function relaySubscribe(topic, onPayload, onStatus) {
-  let es = null, last = null, closed = false, timer = null;
+  let es = null, last = null, closed = false, timer = null, pollTimer = null;
+  const seen = new Set();
+  function handle(m) {
+    if (!m || (m.event && m.event !== 'message')) return;
+    if (m.id) { if (seen.has(m.id)) return; seen.add(m.id); last = m.id; }
+    let p = m.message;
+    try { p = JSON.parse(m.message); } catch (_) {}
+    onPayload(p, m);
+  }
+  /* Varayhteys: jos jatkuva yhteys avautuu mutta viestit eivät tule perille (esim. välityspalvelin puskuroi), haetaan viestit myös erikseen. */
+  async function poll() {
+    if (closed) return;
+    try {
+      const res = await fetch(RELAY_BASE + topic + '/json?poll=1&since=' + (last || 'all'));
+      if (res.ok) {
+        const txt = await res.text();
+        txt.split('\n').forEach((line) => { if (!line.trim()) return; try { handle(JSON.parse(line)); } catch (_) {} });
+      }
+    } catch (_) { /* seuraava kierros */ }
+    if (!closed) pollTimer = setTimeout(poll, 10000);
+  }
   function open() {
     if (closed) return;
     es = new EventSource(RELAY_BASE + topic + '/sse?since=' + (last || 'all'));
@@ -3301,11 +3321,7 @@ function relaySubscribe(topic, onPayload, onStatus) {
     es.addEventListener('message', (e) => {
       let m;
       try { m = JSON.parse(e.data); } catch (_) { return; }
-      if (m.event && m.event !== 'message') return;
-      if (m.id) last = m.id;
-      let p = m.message;
-      try { p = JSON.parse(m.message); } catch (_) {}
-      onPayload(p, m);
+      handle(m);
     });
     es.onerror = () => {
       onStatus(false);
@@ -3314,7 +3330,8 @@ function relaySubscribe(topic, onPayload, onStatus) {
     };
   }
   open();
-  return { close() { closed = true; clearTimeout(timer); try { if (es) es.close(); } catch (_) {} } };
+  pollTimer = setTimeout(poll, 2500);
+  return { close() { closed = true; clearTimeout(timer); clearTimeout(pollTimer); try { if (es) es.close(); } catch (_) {} } };
 }
 
 /* TV:n tila lähetetään tarkistajille: huudetut numerot + vaadittu rivimäärä (s kasvaa aina, uusin voittaa) */
