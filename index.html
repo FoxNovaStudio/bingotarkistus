@@ -2994,6 +2994,11 @@ return module.exports;})();</script>
 const PLAYER_URL = 'https://foxnovastudio.github.io/bingo/';   // pelaajat avaavat pelin
 // Arvonnan ilmoittautumiset kerätään ntfy.sh-viestipalveluun (ei tiliä). Vaihda tarvittaessa omaan palvelimeen.
 const RELAY_BASE = 'https://ntfy.sh/';
+/* Vaihtoehtoinen viestipalvelu: Firebase Realtime Database (Googlen palvelu, toimii yleensä kaikissa verkoissa).
+   Liitä tähän tietokannan osoite, esim. 'https://oma-projekti-default-rtdb.europe-west1.firebasedatabase.app'.
+   Tyhjänä käytetään ntfy.sh-palvelua. Sama osoite pitää olla sekä johtajan että pelaajan tiedostossa. */
+const DB_URL = 'https://bingo-a23e9-default-rtdb.europe-west1.firebasedatabase.app';
+function dbTopicUrl(topic) { return DB_URL.replace(/\/+$/, '') + '/bingo/' + topic + '.json'; }
 const TOPIC_PREFIX = 'suomibingo-';
 
 // Äänet: avain -> base64 (mp3)
@@ -3298,14 +3303,16 @@ async function relayPublish(topic, text) {
     try {
       const ctl = new AbortController();
       const t = setTimeout(() => ctl.abort(), 8000);
-      const res = await fetch(RELAY_BASE + topic, { method: 'POST', body: String(text), signal: ctl.signal });
+      const res = DB_URL
+        ? await fetch(dbTopicUrl(topic), { method: 'POST', body: JSON.stringify({ m: String(text) }), signal: ctl.signal })
+        : await fetch(RELAY_BASE + topic, { method: 'POST', body: String(text), signal: ctl.signal });
       clearTimeout(t);
       if (res.ok) { relayErr = ''; return true; }
       relayErr = 'HTTP ' + res.status;
       if (res.status >= 400 && res.status < 500 && res.status !== 429) return false;
     } catch (e) {
       relayErr = 'ei yhteyttä palveluun (' + (e && e.name || 'virhe') + ')';
-      if (await relayPublishGet(RELAY_BASE, topic, text)) { relayErr = ''; return true; }
+      if (!DB_URL && await relayPublishGet(RELAY_BASE, topic, text)) { relayErr = ''; return true; }
     }
     await new Promise((r) => setTimeout(r, 4000 + Math.random() * 8000));
   }
@@ -3313,7 +3320,50 @@ async function relayPublish(topic, text) {
 }
 
 /* Tilaus (SSE): viestit tulevat perille heti, ei jatkuvaa kyselyä. Yhteys avataan uudelleen katkeamisen jälkeen. */
+/* Firebase-versio tilauksesta: jatkuva yhteys (SSE) + varakysely, viestit tallennetaan lapsiksi avaimella m */
+function dbSubscribe(topic, onPayload, onStatus) {
+  const url = dbTopicUrl(topic);
+  let es = null, closed = false, timer = null, pollTimer = null, last = null;
+  const seen = new Set();
+  function child(key, val) {
+    if (!val || typeof val !== 'object' || seen.has(key)) return;
+    seen.add(key); if (!last || key > last) last = key;
+    let p = val.m;
+    try { p = JSON.parse(val.m); } catch (_) {}
+    onPayload(p, { id: key });
+  }
+  function map(obj) { if (obj && typeof obj === 'object') Object.keys(obj).sort().forEach((k) => child(k, obj[k])); }
+  async function poll() {
+    if (closed) return;
+    try {
+      const q = last ? '?orderBy=' + encodeURIComponent('"$key"') + '&startAt=' + encodeURIComponent('"' + last + '"') : '';
+      const res = await fetch(url + q);
+      if (res.ok) map(await res.json());
+    } catch (_) { /* seuraava kierros */ }
+    if (!closed) pollTimer = setTimeout(poll, 4000);
+  }
+  function open() {
+    if (closed) return;
+    es = new EventSource(url);
+    es.addEventListener('open', () => onStatus(true));
+    function onData(e) {
+      let d; try { d = JSON.parse(e.data); } catch (_) { return; }
+      if (!d) return;
+      if (d.path === '/') map(d.data);
+      else { const m = /^\/([^/]+)$/.exec(d.path || ''); if (m) child(m[1], d.data); }
+    }
+    es.addEventListener('put', onData);
+    es.addEventListener('patch', onData);
+    es.onerror = () => { onStatus(false); try { es.close(); } catch (_) {} if (!closed) timer = setTimeout(open, 3000); };
+  }
+  open();
+  pollTimer = setTimeout(poll, 2500);
+  return { close() { closed = true; clearTimeout(timer); clearTimeout(pollTimer); try { if (es) es.close(); } catch (_) {} } };
+}
+async function dbReset(topic) { try { await fetch(dbTopicUrl(topic), { method: 'DELETE' }); } catch (_) {} }   // uusi peli alkaa tyhjästä kanavasta
+
 function relaySubscribe(topic, onPayload, onStatus) {
+  if (DB_URL) return dbSubscribe(topic, onPayload, onStatus);
   let es = null, last = null, closed = false, timer = null, pollTimer = null;
   const seen = new Set();
   function handle(m) {
@@ -3370,6 +3420,7 @@ async function pumpPublish(g) {
   const st = g.pub;
   if (st.running) return;
   st.running = true;
+  if (st.ready) await st.ready;   // Firebase: vanha kanava tyhjennetään ennen ensimmäistä viestiä
   while (g === game && st.latest !== null && st.latest !== st.sent) {
     const m = st.latest;
     const ok = await relayPublish(pubTopic(g.code), m);
@@ -3397,7 +3448,9 @@ function onGameMsg(g, p) {
 function startRelay() {
   const g = game;
   /* Pelaajat (puhelin + tarkistajan rekisteröimät paperilaput) ilmoittautuvat tälle julkiselle kanavalle itse -> arvonta täyttyy automaattisesti */
-  g.sub = relaySubscribe(pubTopic(g.code), (p) => onGameMsg(g, p), (ok) => { g.relayOk = ok; if (g === game) renderRaffle(); });
+  const subscribe = () => { g.sub = relaySubscribe(pubTopic(g.code), (p) => onGameMsg(g, p), (ok) => { g.relayOk = ok; if (g === game) renderRaffle(); }); };
+  if (DB_URL) { g.pub.ready = dbReset(pubTopic(g.code)); g.pub.ready.then(() => { if (g === game) subscribe(); }); }
+  else subscribe();
   publishState();
 }
 function stopRelay() {
@@ -14245,6 +14298,26 @@ setMode(mode);
     function show() { out.innerHTML = lines.join('<br>'); }
     out.textContent = 'Testataan…';
     var sent = false;
+    if (DB_URL) {
+      var u = dbTopicUrl(topic);
+      try {
+        var r0 = await fetch(u, { method: 'POST', body: JSON.stringify({ m: 'testi' }) });
+        if (r0.ok) { sent = true; lines.push('✓ Viestin lähetys onnistuu (Firebase)'); }
+        else lines.push('✗ Viestin lähetys epäonnistui: HTTP ' + r0.status + (r0.status === 401 || r0.status === 403 ? ' (tarkista tietokannan säännöt)' : ''));
+      } catch (e) { lines.push('✗ Yhteys Firebase-tietokantaan ei onnistu (verkko, suodatin tai selaimen esto)'); }
+      show();
+      if (sent) {
+        try { var g0 = await fetch(u); var t0 = g0.ok ? await g0.text() : ''; lines.push(t0.indexOf('testi') >= 0 ? '✓ Viestin haku onnistuu' : '✗ Viestin haku epäonnistui'); }
+        catch (e) { lines.push('✗ Viestin haku epäonnistui'); }
+        show();
+      }
+      var ok0 = await sse(u);
+      lines.push(ok0 ? '✓ Reaaliaikainen yhteys toimii' : '✗ Reaaliaikainen yhteys ei aukea (pelaajat eivät näy tarkistajalla)');
+      show();
+      try { await fetch(u, { method: 'DELETE' }); } catch (e) { /* ei väliä */ }
+      btn.disabled = false;
+      return;
+    }
     try {
       var r = await fetch(RELAY_BASE + topic, { method: 'POST', body: 'testi' });
       if (r.ok) { sent = true; lines.push('✓ Viestin lähetys onnistuu'); }
