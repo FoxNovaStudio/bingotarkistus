@@ -499,6 +499,8 @@ textarea:focus-visible, summary:focus-visible { outline: 3px solid var(--gold); 
     <button id="btnCheck" class="btn ghost">Tarkista bingo</button>
     <button id="btnPrint" class="end-btn home-print">Tulosta paperilappuja</button>
     <button id="btnFullscreenHome" class="end-btn home-print">Koko näyttö</button>
+    <button id="btnNetTest" class="end-btn home-print">Testaa yhteys</button>
+    <p id="netTestResult" class="key-help" aria-live="polite"></p>
     <p class="key-help">Näppäimistö pelissä (valinnainen)<br>
       Välilyönti tai Enter: arvo numero<br>
       H: bingo on huudettu · A: bingo oli aito · E: bingo ei ollut aito<br>
@@ -2989,7 +2991,7 @@ return module.exports;})();</script>
 /* ============ Data ============ */
 // QR-kuvat lisätään myöhemmin data:image/png;base64,... -muodossa
 // QR-koodien sisältö
-const PLAYER_URL = 'https://suomibingo.github.io/bingo/';   // pelaajat avaavat pelin
+const PLAYER_URL = 'https://foxnovastudio.github.io/bingo/';   // pelaajat avaavat pelin
 // Arvonnan ilmoittautumiset kerätään ntfy.sh-viestipalveluun (ei tiliä). Vaihda tarvittaessa omaan palvelimeen.
 const RELAY_BASE = 'https://ntfy.sh/';
 const TOPIC_PREFIX = 'suomibingo-';
@@ -3272,6 +3274,7 @@ function joinUrl() { return PLAYER_URL + '?peli=' + game.code + '&t=' + game.car
 function pubTopic(code) { return TOPIC_PREFIX + String(code).toLowerCase(); }
 
 /* Julkaisu: yrittää uudelleen, jos palvelu on kiireinen (429) tai verkko katkeaa */
+let relayErr = '';   // viimeisin lähetysvirhe näytettäväksi käyttäjälle
 async function relayPublish(topic, text) {
   for (let attempt = 0; attempt < 8; attempt++) {
     try {
@@ -3279,9 +3282,10 @@ async function relayPublish(topic, text) {
       const t = setTimeout(() => ctl.abort(), 8000);
       const res = await fetch(RELAY_BASE + topic, { method: 'POST', body: String(text), signal: ctl.signal });
       clearTimeout(t);
-      if (res.ok) return true;
+      if (res.ok) { relayErr = ''; return true; }
+      relayErr = 'HTTP ' + res.status;
       if (res.status >= 400 && res.status < 500 && res.status !== 429) return false;
-    } catch (e) { /* uusi yritys */ }
+    } catch (e) { relayErr = 'ei yhteyttä palveluun (' + (e && e.name || 'virhe') + ')'; }
     await new Promise((r) => setTimeout(r, 4000 + Math.random() * 8000));
   }
   return false;
@@ -3369,7 +3373,7 @@ function renderRaffle() {
   const bad = g.relayOk === false || g.pubOk === false;
   const info = $('raffleInfo');
   info.className = 'raffle-info' + ((n === 0 || bad) ? ' warn' : '');
-  info.textContent = bad ? 'Ei yhteyttä – osallistujia ei voi hakea'
+  info.textContent = bad ? 'Ei yhteyttä – osallistujia ei voi hakea' + (relayErr ? ' (' + relayErr + ')' : '')
     : n === 0 ? 'Ei osallistujia – tarkistaja lisää pelaajat'
     : n + (n === 1 ? ' osallistuja' : ' osallistujaa');
   $('btnDraw').textContent = g.winners.length ? 'Arvo seuraava' : 'Arvo';
@@ -13807,7 +13811,7 @@ async function confirmPaperName() {
   const msg = JSON.stringify({ t: 'j', id: pendingPaperId, nm: name, k: pendingPaperCard.len === 15 ? 'iso' : 'pieni', c: slipToCardString(pendingPaperCard) });
   const ok = await relayPublish(pubTopic(live.code), msg);
   $('btnPaperNameOk').disabled = false;
-  if (!ok) { $('paperNameHint').textContent = 'Ei yhteyttä – yritä uudelleen.'; return; }
+  if (!ok) { $('paperNameHint').textContent = 'Ei yhteyttä – yritä uudelleen. (' + relayErr + ')'; return; }
   flash();
   live.players.set(pendingPaperId, { id: pendingPaperId, name, card: pendingPaperCard });
   resultFrom = 'player'; resultPlayer = pendingPaperId;
@@ -14180,6 +14184,48 @@ setMode(mode);
   btns.forEach(function (b) { b.addEventListener('click', toggle); });
   document.addEventListener('fullscreenchange', label);
   document.addEventListener('webkitfullscreenchange', label);
+})();
+
+/* Yhteystesti: kertoo, toimivatko viestin lähetys, haku ja reaaliaikainen yhteys tässä verkossa ja selaimessa */
+(function () {
+  var btn = document.getElementById('btnNetTest'), out = document.getElementById('netTestResult');
+  if (!btn || !out) return;
+  function sse(url) {
+    return new Promise(function (resolve) {
+      var es, done = false;
+      function fin(ok) { if (done) return; done = true; try { es.close(); } catch (e) {} resolve(ok); }
+      try { es = new EventSource(url); } catch (e) { return resolve(false); }
+      es.addEventListener('open', function () { fin(true); });
+      es.onerror = function () { fin(false); };
+      setTimeout(function () { fin(false); }, 7000);
+    });
+  }
+  btn.addEventListener('click', async function () {
+    btn.disabled = true;
+    var topic = 'suomibingo-yhteystesti-' + Math.random().toString(36).slice(2, 8);
+    var lines = [];
+    function show() { out.innerHTML = lines.join('<br>'); }
+    out.textContent = 'Testataan…';
+    var sent = false;
+    try {
+      var r = await fetch(RELAY_BASE + topic, { method: 'POST', body: 'testi' });
+      if (r.ok) { sent = true; lines.push('✓ Viestin lähetys onnistuu'); }
+      else lines.push('✗ Viestin lähetys epäonnistui: HTTP ' + r.status + (r.status === 429 ? ' (lähetysraja täynnä, kokeile myöhemmin tai toisessa verkossa)' : ''));
+    } catch (e) { lines.push('✗ Yhteys ntfy.sh-palveluun ei onnistu (verkko, suodatin tai selaimen esto)'); }
+    show();
+    if (sent) {
+      try {
+        var g = await fetch(RELAY_BASE + topic + '/json?poll=1&since=all');
+        var t = g.ok ? await g.text() : '';
+        lines.push(t.indexOf('testi') >= 0 ? '✓ Viestin haku onnistuu' : '✗ Viestin haku epäonnistui' + (g.ok ? '' : ': HTTP ' + g.status));
+      } catch (e) { lines.push('✗ Viestin haku epäonnistui'); }
+      show();
+    }
+    var ok = await sse(RELAY_BASE + topic + '/sse');
+    lines.push(ok ? '✓ Reaaliaikainen yhteys toimii' : '✗ Reaaliaikainen yhteys ei aukea (pelaajat eivät näy tarkistajalla)');
+    show();
+    btn.disabled = false;
+  });
 })();
 
 /* Näppäinohjaus pelissä ja arvonnassa. Koodi, Lopeta ja Pienennä toimivat vain hiirellä,
